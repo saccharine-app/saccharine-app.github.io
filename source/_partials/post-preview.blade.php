@@ -1,7 +1,7 @@
 <article class="p-6 bg-white border border-slate-200 rounded-xl hover:border-indigo-300 transition shadow-sm">
     <div class="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400">
-        <time datetime="{{ date('Y-m-d', $post->date) }}">
-            {{ date('M j, Y', $post->date) }}
+        <time datetime="{{ date('c', $post->date) }}">
+            {{ date('M j, Y · g:i A T', $post->date) }}
         </time>
         @if ($post->categories)
             <span>&bull;</span>

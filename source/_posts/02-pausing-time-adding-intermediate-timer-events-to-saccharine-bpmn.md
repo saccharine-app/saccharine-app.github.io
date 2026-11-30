@@ -1,7 +1,7 @@
 ---
 title: "Pausing Time: Adding Intermediate Timer Events to Saccharine BPMN"
 description: "The conceptual importance and technical hurdles of adding timed delays to a process engine."
-date: 2026-11-19
+date: 2026-11-19T08:36:00-05:00
 categories: [bpmn, engineering]
 tags: [bpmn, durable-workflow]
 cover_image: /assets/images/posts/pausing-time-adding-intermediate-timer-events-to-saccharine-bpmn.jpg

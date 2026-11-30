@@ -1,7 +1,7 @@
 ---
 title: "Upgrading Saccharine BPMN to durable-workflow v2"
 description: "A deep dive into how PHP Fibers eliminate generator promise chains while preserving deterministic replay."
-date: 2026-11-17
+date: 2026-11-17T13:30:00-05:00
 categories: [bpmn, engineering]
 tags: [bpmn, durable-workflow]
 cover_image: /assets/images/posts/upgrading-saccharine-bpmn-to-durable-workflow-v2.jpg

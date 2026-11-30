@@ -16,8 +16,8 @@
             <!-- Date, Author & Categories -->
             <div class="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-500 mb-4">
                 @if ($page->date)
-                    <time datetime="{{ date('Y-m-d', $page->date) }}">
-                        {{ date('F j, Y', $page->date) }}
+                    <time datetime="{{ date('c', $page->date) }}">
+                        {{ date('F j, Y · g:i A T', $page->date) }}
                     </time>
                 @endif
 

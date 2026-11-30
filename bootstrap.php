@@ -4,6 +4,9 @@ use Illuminate\Container\Container;
 use TightenCo\Jigsaw\Events\EventBus;
 use TightenCo\Jigsaw\Jigsaw;
 
+date_default_timezone_set('America/Toronto');
+
+
 /** @var Container $container */
 /** @var EventBus $events */
 
