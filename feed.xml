@@ -5,17 +5,185 @@
     <link href="https://saccharine.app/feed.xml" rel="self" type="application/atom+xml" />
     <link href="https://saccharine.app/blog" rel="alternate" type="text/html" />
     <id>https://saccharine.app/blog</id>
-    <updated>2026-11-19T00:00:00+00:00</updated>
+    <updated>2026-11-30T15:30:00-05:00</updated>
     <author>
         <name>Saccharine Team</name>
     </author>
 
             <entry>
+            <title>Human-in-the-Loop: How Saccharine BPMN Hibernates User Tasks</title>
+            <link href="https://saccharine.app/blog/2026-11/human-in-the-loop-how-saccharine-bpmn-hibernates-user-tasks" rel="alternate" type="text/html" />
+            <id>https://saccharine.app/blog/2026-11/human-in-the-loop-how-saccharine-bpmn-hibernates-user-tasks</id>
+            <published>2026-11-30T15:30:00-05:00</published>
+            <updated>2026-11-30T15:30:00-05:00</updated>
+                            <summary>How do you let a background process pause for days or weeks waiting on a manager’s approval without tying up system resources?</summary>
+                        <content type="html"><![CDATA[<h2>Human-in-the-Loop: How Saccharine BPMN Hibernates User Tasks</h2>
+
+<p>One of the central promises of Business Process Model and Notation is that it does not treat automated systems and human beings as separate universes. On a diagram canvas, an automated service call, an exclusive routing gateway, and a human approval are drawn as adjacent nodes along the same sequence flows.</p>
+
+<p>In actual backend execution, however, that visual continuity conceals an enormous technical gap: automated service tasks can complete in fifty milliseconds while human beings might take three days.</p>
+
+<p>Building support for human tasks (the <code>&lt;bpmn:userTask&gt;</code> element in standard BPMN 2.0) was one of the earliest milestones in Saccharine BPMN. While the state-machine mechanics, database hibernation, and token projections are now battle-tested, the actual user interface for completing those tasks is admittedly still an MVP stub. It is tempting for developers to keep a feature quiet until every front-end detail is polished, but being transparent about what already works reliably under the hood, and what remains on the active roadmap, gives a much clearer picture of how the engine actually operates.</p>
+
+<h3>1. The Queue Worker Dilemma</h3>
+
+<p>In a standard Laravel application, background queues are built around an ephemeral, fire-and-forget mental model. A queue worker reserves a job, executes a discrete sequence of procedural PHP code, acknowledges the message, and terminates or moves on to the next payload.</p>
+
+<p>The moment a business process requires human sign-off, that architecture hits a fundamental wall. A background job cannot simply call <code>sleep(259200)</code> to wait seventy-two hours for a manager to review an order. Doing so monopolizes a worker thread, consumes server memory, and causes the execution to be abruptly killed whenever a worker restarts during a deployment.</p>
+
+<p>Without an orchestration engine, teams typically resort to fracturing their business logic across multiple disconnected jobs and manual state tables, each with distinct operational trade-offs:</p>
+
+<table>
+<thead>
+<tr>
+  <th>Architecture</th>
+  <th>Waiting Mechanism</th>
+  <th>Worker Resource Cost</th>
+  <th>Code Continuity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Standard Laravel Jobs</td>
+  <td>Database tables polled by periodic cron jobs ( <code>schedule:run</code> )</td>
+  <td>Spends queue and database I/O repeatedly scanning tables for changed status flags</td>
+  <td>Broken; logic is fractured across multiple distinct job classes and controllers</td>
+</tr>
+<tr>
+  <td>Long-Running Processes</td>
+  <td>Blocking daemon processes ( <code>sleep()</code> loops or long socket waits)</td>
+  <td>Severe; locks a worker thread and monopolizes process memory for days</td>
+  <td>Continuous in-memory execution, but fragile against server restarts and deployments</td>
+</tr>
+<tr>
+  <td>Durable BPMN Fibers</td>
+  <td>Non-blocking database checkpoints via PHP 8.1+ Fibers</td>
+  <td>Zero worker footprint; workers checkpoint state to the database and exit cleanly</td>
+  <td>Completely unified; a single graph traversal resumes at the exact step where it paused</td>
+</tr>
+</tbody>
+</table>
+
+<p>In Saccharine BPMN, <code>&lt;bpmn:userTask&gt;</code> eliminates this friction by converting human wait states into durable, non-blocking hibernation points.</p>
+
+<h3>2. How User Tasks Hibernate Under the Hood</h3>
+
+<p>When graph execution reaches a <code>&lt;bpmn:userTask&gt;</code>, the interpreter delegates the step to <code>UserTaskHandler</code>. Because the package runs on native PHP 8.1+ Fibers via <code>Workflow\V2\Workflow</code>, the handler operates as a synchronous method returning a concrete two-tuple <code>[?string $nextNodeId, array $userData]</code>, while suspension and resumption occur transparently inside the runtime.</p>
+
+<p>The hibernation lifecycle executes through four coordinated steps:</p>
+
+<ol>
+<li><strong>State Projection and Token Tracking</strong>: Right before entering the node handler, the outer interpreter loop wraps a database mutation in <code>Workflow\V2\sideEffect()</code> to update <code>process_tokens</code>. This records that an active token is currently parked at the user task's <code>bpmn_element_id</code> (such as <code>Task_ManualReview</code>), allowing the Live Cockpit to immediately pulse the node in vivid green (<code>.bpmn-active-token</code>). Because it is wrapped in <code>sideEffect()</code>, this database write only executes once on initial traversal and is skipped during deterministic coroutine replays.</li>
+<li><strong>Domain Announcement</strong>: The handler dispatches a <code>UserTaskPending</code> domain event containing the coroutine run ID (<code>$workflow-&gt;uniqueId()</code>), the task's human-readable name, and the current <code>$userData</code> payload. Host applications can listen for this event to push notifications, update internal task queues, or alert team members.</li>
+<li><strong>Fiber Suspension</strong>: Rather than running a polling loop or generator iteration, the handler invokes the workflow's wait helper:</li>
+</ol>
+
+<pre><code class="language-php">// In src/Handlers/Nodes/Tasks/UserTaskHandler.php
+$closure = fn () =&gt; $workflow-&gt;hasUnreadInbox()
+    || $workflow-&gt;isSuspended()
+    || $workflow-&gt;isHalted();
+
+$workflow-&gt;awaitPromise($closure);
+</code></pre>
+
+<p>At that exact moment, the queue worker flushes the workflow execution checkpoint to the database, exits cleanly through <code>WorkflowFiberContext::leave()</code>, and terminates the background task. No daemon loops remain running, no worker threads are held open, and no Redis connections are monopolized. The entire process instance hibernates safely inside relational database tables.</p>
+
+<h3>3. Resuming with V2 Updates and Payload Merging</h3>
+
+<p>Waking the sleeping Fiber back up requires passing the human's input back into the engine. During the upgrade to <code>durable-workflow</code> v2, this was one of the areas requiring a complete architectural rethink.</p>
+
+<p>In v1, user tasks relied on <code>#[SignalMethod]</code> attributes and a hidden Inbox object that acted like an asynchronous hardware interrupt. In v2, signals shifted to sequential mailboxes that must be <code>await</code>ed by name. As I found out while refactoring the interpreter loop, named signal mailboxes can clash when a process needs to handle human input while simultaneously remaining responsive to administrative interventions (like pausing or halting a stuck instance).</p>
+
+<p>To resolve this, human task submission was standardized around v2's <code>#[UpdateMethod]</code> mutators:</p>
+
+<pre><code class="language-php">// In src/Workflows/BpmnInterpreterWorkflow.php
+use Workflow\V2\Attributes\UpdateMethod;
+
+#[UpdateMethod]
+public function submitUserTask(array $payload): void
+{
+    $this-&gt;inboxPayloads[] = $payload;
+}
+</code></pre>
+
+<p>When an operator fills out an approval in the UI or submits a decision via the API, the HTTP controller hits the task submission route:</p>
+
+<pre><code class="language-php">// In src/Http/Controllers/ProcessInstanceController.php
+public function submitUserTask(
+    Request $request,
+    int $id,
+    string $elementId
+): JsonResponse
+{
+    $instance = ProcessInstance::findOrFail($id);
+
+    // Verify an active token actually sits at this task
+    $hasToken = $instance-&gt;tokens()
+        -&gt;where('bpmn_element_id', $elementId)
+        -&gt;exists();
+
+    if (!$hasToken) {
+        return response()-&gt;json([
+            'success' =&gt; false,
+            'message' =&gt; "No active token sitting at element [{$elementId}]."
+        ], 422);
+    }
+
+    $workflow = WorkflowStub::load($instance-&gt;durable_workflow_id);
+    $workflow-&gt;submitUpdate('submitUserTask', $request-&gt;input('payload', []));
+
+    return response()-&gt;json(['success' =&gt; true]);
+}
+</code></pre>
+
+<p>Calling <code>submitUpdate()</code> mutates the workflow state deterministically and pushes an execution job back onto the Laravel queue. A background worker picks up the job, re-enters <code>BpmnInterpreterWorkflow::handle()</code>, replays completed historical steps from the event log, and unblocks the Fiber at the <code>UserTaskHandler</code>.</p>
+
+<p>The handler pulls the submitted form response using <code>$workflow-&gt;readNextInboxMessage()</code>, merges the human payload directly into <code>$userData</code>, and resolves the next sequential edge. If the task is followed by an Exclusive Gateway evaluating <code>manager_action == 'approved'</code>, the gateway immediately routes the token down the approved path using the fresh data submitted by the human.</p>
+
+<h4>Combining User Tasks with Boundary Timers</h4>
+
+<p>User tasks also hook directly into the <code>EvaluatesBoundaryEvents</code> trait. If a business process dictates that an approval cannot sit idle indefinitely, an attached Boundary Timer Event (such as an ISO 8601 duration like <code>PT24H</code>) changes the sleep call from <code>awaitPromise()</code> to <code>awaitWithTimeoutPromise($duration, $closure)</code>.</p>
+
+<p>If the deadline expires before a human submits the form, <code>awaitWithTimeoutPromise()</code> returns <code>false</code>, the handler flags <code>$userData['_timer_expired'] = true</code>, and the token routes down the timer boundary escalation sequence flow rather than continuing to wait.</p>
+
+<h3>4. Current State of the UI</h3>
+
+<p>While the engine mechanics (hibernation, token tracking, update mutations, and payload cascading) are fully verified by automated Pest tests and real queue runs, the user interface is currently very basic.</p>
+
+<p>In the current codebase, the Live Cockpit (<code>resources/views/instances/track.blade.php</code>) handles human interaction through a hardcoded modal (<code>#task-modal-container</code>). When an operator clicks an active User Task node on the visual canvas, the modal presents exactly three fixed input fields:</p>
+
+<ol>
+<li><strong>Decision</strong>: A basic text or dropdown input.</li>
+<li><strong>Approver Name</strong>: The identity of the operator.</li>
+<li><strong>Review Notes</strong>: A generic comment text area.</li>
+</ol>
+
+<p>The actual execution context (<code>$userData</code>) is displayed in a raw JSON payload inspector in the sidebar, rather than integrated dynamically into the form fields. Submitting the modal packages those three fields into a JSON payload and dispatches a POST request to <code>/instances/{id}/tasks/{elementId}/submit</code>.</p>
+
+<p>For testing and demonstration, this is entirely sufficient. It proves that a user task pauses the engine, renders an interactive overlay in the browser, accepts input, and resumes background execution cleanly. However, in a real-world enterprise application, different tasks require entirely different data schemas. An "Approve Invoice" task might have line-item totals and a signature checkbox; a "Customer Intake" task might need names, addresses, and document uploads.</p>
+
+<p>Decoupling the front-end form implementation from the core engine was an intentional choice. Building custom form-rendering widgets directly into the package early on would have coupled the engine to a specific front-end stack and distracted from locking down replay determinism, Fiber suspension, and parallel gateway routing. The engine had to be solid before the forms could be flexible.</p>
+
+<h3>5. The Road to Milestone 2: Dynamic Form Schemas</h3>
+
+<p>On the project roadmap, turning User Tasks from a fixed-field demo into a production-ready feature is mapped to Milestone 2. That transition centers on two architectural additions:</p>
+
+<ul>
+<li><strong>Dynamic Form Schemas</strong>: Supporting declarative form definitions (such as JSON Schema or bpmn.io's companion library, <code>form-js</code>) linked directly to User Task nodes in the visual designer. Instead of hardcoding HTML inputs in Blade, the Live Cockpit modal will read the schema attached to the active node and dynamically render task-specific inputs.</li>
+<li><strong>Declarative Data Input/Output Mapping</strong>: Implementing <code>&lt;camunda:inputOutput&gt;</code> and mapping <code>&lt;camunda:outputParameter&gt;</code> in the XML compiler so developers and business analysts can explicitly filter which <code>$userData</code> keys enter a human task, and reshape the returned form fields before they merge back into the global process context.</li>
+</ul>
+
+<p>Acknowledging that the UI is currently an MVP does not diminish the milestone: having long-running background processes hibernate safely across standard Laravel queues without burning worker resources is one of the key architectural features of a BPMN orchestration engine. With the durable foundation firmly in place, building flexible forms on top of it becomes primarily a presentation problem.</p>
+]]></content>
+                            <category term="bpmn" />
+                            <category term="engineering" />
+                    </entry>
+            <entry>
             <title>Pausing Time: Adding Intermediate Timer Events to Saccharine BPMN</title>
             <link href="https://saccharine.app/blog/2026-11/pausing-time-adding-intermediate-timer-events-to-saccharine-bpmn" rel="alternate" type="text/html" />
             <id>https://saccharine.app/blog/2026-11/pausing-time-adding-intermediate-timer-events-to-saccharine-bpmn</id>
-            <published>2026-11-19T00:00:00+00:00</published>
-            <updated>2026-11-19T00:00:00+00:00</updated>
+            <published>2026-11-19T08:36:00-05:00</published>
+            <updated>2026-11-19T08:36:00-05:00</updated>
                             <summary>The conceptual importance and technical hurdles of adding timed delays to a process engine.</summary>
                         <content type="html"><![CDATA[<h2>Pausing Time: Adding Intermediate Timer Events to Saccharine BPMN</h2>
 
@@ -118,8 +286,8 @@
             <title>Upgrading Saccharine BPMN to durable-workflow v2</title>
             <link href="https://saccharine.app/blog/2026-11/upgrading-saccharine-bpmn-to-durable-workflow-v2" rel="alternate" type="text/html" />
             <id>https://saccharine.app/blog/2026-11/upgrading-saccharine-bpmn-to-durable-workflow-v2</id>
-            <published>2026-11-17T00:00:00+00:00</published>
-            <updated>2026-11-17T00:00:00+00:00</updated>
+            <published>2026-11-17T13:30:00-05:00</published>
+            <updated>2026-11-17T13:30:00-05:00</updated>
                             <summary>A deep dive into how PHP Fibers eliminate generator promise chains while preserving deterministic replay.</summary>
                         <content type="html"><![CDATA[<h2><strong>Upgrading Saccharine BPMN to <code>durable-workflow</code> v2</strong></h2>
 
