@@ -1,10 +1,10 @@
 ---
 title: "Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)"
-description: "How do you let a background process pause for days or weeks waiting on a manager’s approval without tying up system resources?"
-date: 2026-12-10T15:30:00-05:00
-categories: [bpmn]
-tags: [bpmn]
-cover_image: /assets/images/posts/the-flowchart-that-actually-runs-what-is-bpmn.jpg
+description: "Why multi-hop Fiber queue tests stalled in GitHub Actions, and how a deterministic drainWorkflowQueue() helper fixed CI flakiness and cut test time from ~37s to under a second."
+date: 2026-12-06T14:12:00-05:00
+categories: [bpmn, engineering]
+tags: [bpmn, durable-workflow]
+cover_image: /assets/images/posts/fixing-flaky-github-actions-queue-tests.jpg
 ---
 
 

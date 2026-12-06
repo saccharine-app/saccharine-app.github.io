@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth h-full">
+<head>
+    <!-- Google Tag Manager -->
+    <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+    new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+    })(window,document,'script','dataLayer','GTM-WN6PPNHB');</script>
+    <!-- End Google Tag Manager -->
+
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    
+    <title>Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster) | Saccharine</title>
+    <meta name="description" content="Why multi-hop Fiber queue tests stalled in GitHub Actions, and how a deterministic drainWorkflowQueue() helper fixed CI flakiness and cut test time from ~37s to under a second.">
+    <link rel="canonical" href="https://saccharine.app/blog/2026-12/fixing-flaky-github-actions-queue-tests-and-making-them-faster">
+    <meta name="theme-color" content="#4f46e5" />
+
+    <!-- Open Graph -->
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:site_name" content="Saccharine">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)">
+    <meta property="og:description" content="Why multi-hop Fiber queue tests stalled in GitHub Actions, and how a deterministic drainWorkflowQueue() helper fixed CI flakiness and cut test time from ~37s to under a second.">
+    <meta property="og:url" content="https://saccharine.app/blog/2026-12/fixing-flaky-github-actions-queue-tests-and-making-them-faster">
+    <meta property="og:image" content="https://saccharine.app/assets/images/posts/fixing-flaky-github-actions-queue-tests.jpg">
+    <!-- <meta property="og:image:type" content="image/png" /> -->
+            <meta property="og:image:alt" content="Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)">
+    
+    
+            <meta property="og:image:width" content="2752" />
+        <meta property="og:image:height" content="1536" />
+    
+            <meta property="article:published_time" content="2026-12-06T14:12:00-05:00">
+                    <meta property="article:author" content="Saccharine Team">
+            
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster) | Saccharine">
+    <meta name="twitter:description" content="Why multi-hop Fiber queue tests stalled in GitHub Actions, and how a deterministic drainWorkflowQueue() helper fixed CI flakiness and cut test time from ~37s to under a second.">
+    <meta name="twitter:image" content="https://saccharine.app/assets/images/posts/fixing-flaky-github-actions-queue-tests.jpg">
+
+    <link rel="icon" type="image/png" href="/favicon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+    
+    <!-- <meta property="og:image:alt" content="A process orchestrator for Laravel that turns flowcharts into durable background queue jobs." />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" /> -->
+    
+    
+    
+    
+    
+    <link rel="stylesheet" href="/assets/build/assets/main-CEWNCbMv.css">
+    <!--<script defer src="/assets/build/assets/main-l0sNRNKZ.js"></script>-->
+    <style>
+        .bg-animated-gradient {
+            background: linear-gradient(-45deg, #eff6ff, #e0e7ff, #f3e8ff, #f8fafc);
+            background-size: 400% 400%;
+            animation: gradient 15s ease infinite;
+        }
+        @keyframes gradient {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+    </style>
+</head>
+<body class="font-sans text-slate-800 antialiased bg-white flex flex-col min-h-full">
+    <!-- Google Tag Manager (noscript) -->
+    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-WN6PPNHB"
+    height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+    <!-- End Google Tag Manager (noscript) -->
+    
+    <!-- Top Global Navigation Bar -->
+    <header class="border-b border-slate-200/80 bg-white/90 backdrop-blur sticky top-0 z-40">
+        <nav class="container mx-auto px-6 py-3.5 flex justify-between items-center">
+            <div class="flex items-center space-x-6">
+                <a href="/" class="flex items-center space-x-2.5 group">
+                    <div class="h-8 w-8 rounded-lg bg-indigo-600 group-hover:bg-indigo-500 transition flex items-center justify-center font-bold text-white shadow-sm">
+                        S
+                    </div>
+                    <span class="text-lg font-extrabold text-slate-900 tracking-tight">Saccharine</span>
+                </a>
+
+                <div class="hidden md:flex items-center space-x-1 pl-4 border-l border-slate-200 text-sm font-medium">
+                    <a href="/bpmn" class="px-3 py-1.5 rounded-md transition text-slate-600 hover:text-slate-900">
+                        BPMN Workflow
+                    </a>
+                    <a href="/bpmn/docs/introduction" class="px-3 py-1.5 rounded-md transition text-slate-600 hover:text-slate-900">
+                        Documentation
+                    </a>
+                    <a href="/blog" class="px-3 py-1.5 rounded-md transition bg-indigo-50 text-indigo-700 font-semibold">
+                        Blog
+                    </a>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-4 text-sm font-medium">
+                <a href="https://demo.saccharine.app" target="_blank" rel="noopener" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition text-xs font-semibold">
+                    <span>Live Sandbox</span>
+                    <span class="text-slate-400">&nearr;</span>
+                </a>
+                <a href="https://github.com/saccharine-app/bpmn" target="_blank" rel="noopener" class="text-slate-500 hover:text-slate-900 transition flex items-center gap-1 text-xs">
+                    <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
+                    <span>GitHub</span>
+                </a>
+            </div>
+        </nav>
+    </header>
+
+    <!-- Main Content Injection -->
+    <main class="flex-grow">
+        <div class="container mx-auto px-6 py-16 max-w-4xl">
+    <!-- Top Back Link / Breadcrumb -->
+    <nav class="flex items-center space-x-2 text-xs font-mono text-slate-400 mb-8">
+        <a href="/blog" class="hover:text-indigo-600 transition flex items-center gap-1.5">
+            <span>&larr;</span>
+            <span>Back to Blog</span>
+        </a>
+    </nav>
+
+    <article>
+        <!-- Post Header -->
+        <header class="mb-10 pb-8 border-b border-slate-200">
+            <!-- Date, Author & Categories -->
+            <div class="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-500 mb-4">
+                                    <time datetime="2026-12-06T14:12:00-05:00">
+                        December 6, 2026 · 2:12 PM EST
+                    </time>
+                
+                                    <span class="text-slate-300">&bull;</span>
+                    <span class="text-slate-600">Saccharine Team</span>
+                
+                                    <span class="text-slate-300">&bull;</span>
+                    <div class="flex flex-wrap gap-1.5">
+                                                    <a href="/blog/categories/bpmn"
+                               class="text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-full font-semibold hover:bg-indigo-100 transition">
+                                bpmn
+                            </a>
+                                                    <a href="/blog/categories/engineering"
+                               class="text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-full font-semibold hover:bg-indigo-100 transition">
+                                engineering
+                            </a>
+                                            </div>
+                            </div>
+
+            <!-- Title & Description -->
+            <h1 class="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)
+            </h1>
+
+                            <p class="text-slate-600 text-base md:text-lg mt-3 leading-relaxed">
+                    Why multi-hop Fiber queue tests stalled in GitHub Actions, and how a deterministic drainWorkflowQueue() helper fixed CI flakiness and cut test time from ~37s to under a second.
+                </p>
+            
+            <!-- Optional Cover Image -->
+                            <div class="mt-8 rounded-xl overflow-hidden border border-slate-200 bg-slate-50 shadow-sm">
+                    <img src="/assets/images/posts/fixing-flaky-github-actions-queue-tests.jpg"
+                         alt="Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)"
+                         class="w-full h-auto block">
+                </div>
+                    </header>
+
+        <!-- Post Body (Full-width prose matching docs.blade.php) -->
+                    <div class="prose prose-slate max-w-none
+                        prose-headings:font-bold prose-headings:tracking-tight
+                        prose-a:text-indigo-600 hover:prose-a:text-indigo-500
+                        prose-pre:bg-slate-900 prose-pre:border prose-pre:border-slate-800
+                        prose-code:font-mono prose-code:text-indigo-600 prose-code:before:content-none prose-code:after:content-none">
+                <h2>Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)</h2>
+
+<p>There is a specific kind of frustration reserved for tests that pass every time on your own machine and stall silently on GitHub Actions. That is what happened to Saccharine BPMN's Pest suite: locally, ParallelGatewayTest ran all seven steps to completion with a single <code>Artisan::call('queue:work', '--stop-when-empty' =&gt; true)</code>. On GitHub (ubuntu-latest, PHP 8.5, Laravel 13.45.0, Orchestra Testbench 11.3.1), it stopped after two steps, right after spawning child workflows, and left the parent workflow sitting in waiting instead of completed.</p>
+
+<p>Worse, it wasn't just ParallelGatewayTest. ErrorBoundaryEventTest and TimerIntermediateEventTest were failing in CI too. Untangling why a single <code>queue:work --stop-when-empty</code> call behaved differently across environments not only turned the GitHub Actions matrix green, it also shaved off a 37-second sleep penalty and made the whole test suite noticeably faster.</p>
+
+<h3>1. Ruling Out Version Drift (and Fighting Diagnostic Blindness)</h3>
+
+<p>In our test setup, <code>phpunit.xml</code> sets <code>QUEUE_CONNECTION</code> to sync, while <code>TestCase::getEnvironmentSetUp()</code> overrides <code>queue.default</code> to <code>database</code>, <code>database.default</code> to <code>:memory:</code> SQLite, and <code>queue.failed.driver</code> to <code>null</code> so integration tests can exercise real background execution. My first suspect for the CI failure was dependency drift. Because a Composer package doesn't commit <code>composer.lock</code>, GitHub Actions was pulling newer releases of <code>durable-workflow/workflow</code> (<code>2.48.3</code>, and then <code>2.48.4</code>) than the <code>2.46.3</code> I had installed locally. Matching <code>2.48.4</code> on my own machine didn't reproduce the failure, though; it still passed locally and still failed in CI. Switching <code>TestCase.php</code> from <code>RefreshDatabase</code> to <code>DatabaseMigrations</code> didn't change anything either.</p>
+
+<p>Adding a diagnostic block that captured every row in <code>workflow_runs</code>, <code>workflow_tasks</code>, <code>workflow_failures</code>, <code>workflow_history_events</code>, and <code>jobs</code> inside <code>Queue::failing</code> gave me a clean picture of what CI was doing.</p>
+
+<h3>2. Why <code>--stop-when-empty</code> Behaved Differently in CI</h3>
+
+<p>The <code>STDERR</code> dump showed no uncaught exceptions in <code>workflow_failures</code>. Instead, it showed a timing and dispatch mismatch between <code>durable-workflow</code> and Laravel's database queue driver.</p>
+
+<p>On ubuntu-latest, the runner was executing steps 30 to 50 milliseconds apart:</p>
+
+<p>Parent workflow_tasks row available_at:     2026-12-04 18:05:46.943328
+Child 1 workflow_tasks row available_at:    2026-12-04 18:05:46.975377
+Child 2 workflow_tasks row available_at:    2026-12-04 18:05:46.988456
+Activity 1 workflow_tasks row available_at: 2026-12-04 18:05:47.053479</p>
+
+<p>Under <code>durable-workflow</code> v2, multi-hop processes (parallel child splits, error boundary fallbacks, and intermediate timers) don't execute in a single flat queue job. Each Fiber suspension dispatches follow-up tasks dynamically onto the queue. Meanwhile, <code>durable-workflow</code> tracks <code>available_at</code> in <code>workflow_tasks</code> with microsecond precision, whereas Laravel's <code>DatabaseQueue</code> stores <code>available_at</code> as an integer Unix timestamp (<code>int</code>).</p>
+
+<p>That combination exposed two separate problems with how the tests were driving the worker:</p>
+
+<ol>
+<li><strong>A single</strong>  <strong><code>--stop-when-empty</code></strong>  <strong>pass isn't enough for cascading Fibers:</strong>  Depending on timing, sub-second rounding across a second boundary, and how <code>DatabaseQueue::pop()</code> checks <code>available_at &gt; currentTime()</code>, <code>queue:work --stop-when-empty</code> on a fast CI runner can poll jobs, see no immediately due job on that exact tick, and exit early while child runs are still in waiting.</li>
+<li><strong>Naive looping hits Laravel's 3-second</strong>  <strong><code>--sleep</code></strong>  <strong>penalty:</strong>  When I tried looping <code>Artisan::call('queue:work', '--once' =&gt; true, '--stop-when-empty' =&gt; true)</code>, any iteration that polled a queue with a future-dated or unavailable job hit Laravel's default <code>--sleep=3</code> setting, sleeping for three full seconds per miss and inflating <code>ParallelGatewayTest</code> to roughly 37 seconds.</li>
+</ol>
+
+<h3>3. Replacing <code>queue:work</code> with <code>drainWorkflowQueue()</code></h3>
+
+<p>Instead of guessing how many worker ticks a multi-hop workflow needs, the test harness needed to drain the jobs table explicitly and deterministically. I added a <code>drainWorkflowQueue()</code> helper to <code>Saccharine\Bpmn\Tests\TestCase</code>, which Pest automatically binds to <code>$this</code> inside every test via <code>pest()-&gt;extend(Saccharine\Bpmn\Tests\TestCase::class)</code> in <code>tests/Pest.php</code>.</p>
+
+<p>The helper eliminates both the missed hops and the 3-second sleep penalty with three rules:</p>
+
+<ul>
+<li><strong>Guard the loop with</strong>  <strong><code>DB::table('jobs')-&gt;exists()</code></strong>  <strong>:</strong>  Only invoke <code>queue:work</code> while rows actually remain in the jobs table.</li>
+<li><strong>Pass</strong>  <strong><code>'--sleep' =&gt; 0</code></strong>  <strong>and</strong>  <strong><code>'--tries' =&gt; 1</code></strong>  <strong>:</strong>  Prevent Laravel's worker loop from sleeping three seconds whenever a job isn't immediately claimable.</li>
+<li><strong>Fast-forward test time on future</strong>  <strong><code>available_at</code></strong>  <strong>timestamps:</strong>  Check <code>DB::table('jobs')-&gt;min('available_at')</code> when jobs remain unexecuted after a pass. If <code>$nextAvailableAt &gt; now()-&gt;timestamp</code>, whether from integer second-boundary rounding or a timer duration like <code>PT0S</code> or <code>PT1H</code>, calling <code>$this-&gt;travelTo(...)</code> makes the delayed job immediately due without idling in real time.</li>
+</ul>
+
+<p>In practice, single-pass tests like <code>ParallelGatewayTest</code>, <code>ErrorBoundaryEventTest</code>, and <code>TimerIntermediateEventTest</code> simply call <code>$this-&gt;drainWorkflowQueue()</code> after starting the workflow. Multi-step interactive tests (like User Tasks or Suspend/Resume flows) call <code>$this-&gt;drainWorkflowQueue()</code> to reach the wait state, fire <code>submitUserTask()</code> or an update, and call <code>$this-&gt;drainWorkflowQueue()</code> again to finish the remaining nodes.</p>
+
+<p>There is one small edge case to keep in mind with time travel: because <code>$this-&gt;travelTo(...)</code> advances Laravel's test clock (<code>Carbon::getTestNow()</code>), it stays pinned at that timestamp for the rest of the test. For timer assertions that is usually what you want, and if a test ever needs real wall-clock time afterward, <code>$this-&gt;travelBack()</code> resets it.</p>
+
+<h3>4. Faster and More Reliable Than Before</h3>
+
+<p>Once I swapped the naked <code>Artisan::call('queue:work', '--stop-when-empty' =&gt; true)</code> calls in <code>ParallelGatewayTest.php</code>, <code>ErrorBoundaryEventTest.php</code>, and <code>TimerIntermediateEventTest.php</code> for <code>$this-&gt;drainWorkflowQueue()</code>, the entire Pest suite turned green on GitHub Actions.</p>
+
+<p>The nice surprise was the side effect on test speed. Dropping the <code>--sleep=3</code> penalty and using <code>$this-&gt;travelTo(...)</code> on future-scheduled jobs cut <code>ParallelGatewayTest</code> down from ~37 seconds to well under a second, and smoothed out the slight delays that used to show up between steps in simulated workflow runs. It was a reminder that when an async test only passes locally by luck of your machine's timing, fixing the root cause in the test harness pays off twice.</p>
+            </div>
+        
+        <!-- Tags Footer -->
+                    <div class="mt-12 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                <span class="text-xs font-mono font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                    Tags:
+                </span>
+                                    <a href="/blog/tags/bpmn"
+                       class="text-xs font-mono text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/80 hover:border-indigo-200 px-2.5 py-1 rounded-md transition">
+                        #bpmn
+                    </a>
+                                    <a href="/blog/tags/durable-workflow"
+                       class="text-xs font-mono text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/80 hover:border-indigo-200 px-2.5 py-1 rounded-md transition">
+                        #durable-workflow
+                    </a>
+                            </div>
+            </article>
+
+    <!-- Sequential Next / Previous Post Navigation -->
+                <nav class="mt-12 pt-6 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-4 text-xs font-mono">
+                            <div></div>
+            
+                            <a href="/blog/2026-12/the-flowchart-that-actually-runs-what-is-bpmn-and-why-do-businesses-use-it"
+                   class="flex items-center justify-end gap-2.5 text-slate-600 hover:text-indigo-600 p-3 rounded-lg border border-transparent hover:border-slate-200 hover:bg-slate-50 transition w-full sm:w-auto text-right">
+                    <div>
+                        <span class="text-[10px] text-slate-400 block uppercase">Older Post</span>
+                        <span class="font-bold font-sans text-sm text-slate-800">The Flowchart That Actually Runs: What is BPMN and Why Do Businesses Use It?</span>
+                    </div>
+                    <span>&rarr;</span>
+                </a>
+                    </nav>
+    </div>
+    </main>
+
+    <!-- Universal Footer -->
+    <footer class="bg-slate-900 text-white py-12 border-t border-slate-800 text-sm">
+        <div class="container mx-auto px-6 max-w-6xl">
+            <div class="flex flex-col md:flex-row justify-between items-center gap-6">
+                <div>
+                    <div class="flex items-center space-x-2">
+                        <div class="h-6 w-6 rounded bg-indigo-600 flex items-center justify-center font-bold text-white text-xs">S</div>
+                        <span class="font-bold text-slate-200">Saccharine Open Source</span>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">
+                        Domain-agnostic operational primitives and workflow orchestration for Laravel.
+                    </p>
+                </div>
+                <div class="flex items-center space-x-6 text-xs text-slate-400">
+                    <a href="/bpmn" class="hover:text-white transition">BPMN Workflow</a>
+                    <a href="/bpmn/docs/introduction" class="hover:text-white transition">Docs</a>
+                    <a href="https://github.com/saccharine-app/bpmn" class="hover:text-white transition" target="_blank" rel="noopener">GitHub</a>
+                    <a href="https://opensource.org/licenses/MIT" class="hover:text-white transition" target="_blank" rel="noopener">MIT License</a>
+                </div>
+            </div>
+            <div class="mt-8 pt-6 border-t border-slate-800/80 text-center md:text-left text-xs text-slate-500">
+                &copy; 2026 Saccharine. BPMN 2.0 is an OMG standard. Web canvas powered by bpmn-js (Camunda). Durable execution powered by durable-workflow.
+            </div>
+        </div>
+    </footer>
+</body>
+</html>
