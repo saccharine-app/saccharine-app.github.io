@@ -45,8 +45,12 @@
         <lastmod>2026-12-05</lastmod>
     </url>
     <url>
+        <loc>https://saccharine.app/blog/2026-12/fixing-flaky-github-actions-queue-tests-and-making-them-faster</loc>
+        <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
         <loc>https://saccharine.app/blog</loc>
-        <lastmod>2026-12-05</lastmod>
+        <lastmod>2026-12-06</lastmod>
     </url>
     <url>
         <loc>https://saccharine.app/bpmn</loc>
