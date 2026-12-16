@@ -5,11 +5,120 @@
     <link href="https://saccharine.app/feed.xml" rel="self" type="application/atom+xml" />
     <link href="https://saccharine.app/blog" rel="alternate" type="text/html" />
     <id>https://saccharine.app/blog</id>
-    <updated>2026-12-06T14:12:00-05:00</updated>
+    <updated>2026-12-16T13:13:00-05:00</updated>
     <author>
         <name>Saccharine Team</name>
     </author>
 
+            <entry>
+            <title>How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)</title>
+            <link href="https://saccharine.app/blog/2026-12/how-saccharine-bpmn-handles-parallel-gateways-and-splits-and-joins" rel="alternate" type="text/html" />
+            <id>https://saccharine.app/blog/2026-12/how-saccharine-bpmn-handles-parallel-gateways-and-splits-and-joins</id>
+            <published>2026-12-16T13:13:00-05:00</published>
+            <updated>2026-12-16T13:13:00-05:00</updated>
+                            <summary>How Saccharine BPMN runs AND splits and joins across Laravel queue workers using per-coroutine process_tokens rows and deferred Fiber closures.</summary>
+                        <content type="html"><![CDATA[<h2>How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)</h2>
+
+<p>On a BPMN diagram, a parallel gateway looks deceptively simple. A single sequence flow enters a diamond marked with a plus sign, two or three arrows leave it, those branches eventually converge on a second plus-sign diamond, and the process continues as a single line. In the <code>Demo: Parallel Fulfillment</code> workflow seeded by <code>bpmn:demo</code>, for instance, an approved order splits at <code>Gateway_Split</code> to run <code>Capture Payment (Task_Payment)</code> and <code>Reserve Stock (Task_Warehouse)</code> at the same time before meeting at <code>Gateway_Join</code> to send the confirmation.</p>
+
+<p>Underneath that diagram, though, parallel gateways force an execution engine to give up its simplest assumption: that a running process only ever has one active position. Once a token splits across concurrent Laravel queue workers, you have to solve two distinct problems: how to synchronize the branches without hand-rolling brittle join counters, and how to track multiple simultaneous positions without concurrent workers overwriting each other's database state.</p>
+
+<h3>1. Splits, Joins, and Offloading the Sync Barrier</h3>
+
+<p>In BPMN 2.0, the same <code>parallelGateway</code> element plays two opposite roles depending on its position in the graph. <code>ParallelGatewayHandler</code> distinguishes them by counting outgoing edges in process_edges:</p>
+
+<ul>
+<li><strong>AND Split (</strong>  <strong><code>outgoingEdges-&gt;count() &gt; 1</code></strong>  <strong>):</strong>  One flow enters, multiple flows leave. The parent coroutine spawns an isolated child workflow for each outgoing target node, waits for every branch to finish, merges their returned <code>$userData</code> arrays back into the parent state, and advances past the converging join gateway.</li>
+<li><strong>AND Join (converging</strong>  <strong><code>parallelGateway</code></strong>  <strong>):</strong>  Multiple flows enter, one flow leaves. When a child branch reaches this node, it does not try to advance past the join on its own; it cleans up its token and returns <code>[null, $userData]</code> so the parent's synchronization barrier receives that branch's payload.</li>
+</ul>
+
+<p>Building a manual join barrier in a relational database is notoriously fiddly because you have to track expected branch counts, handle out-of-order arrivals, and guard against partial failures. Offloading that barrier to <code>durable-workflow</code>'s <code>all()</code> primitive sidesteps all of it. If Branch A hits a human approval step that takes five minutes while Branch B finishes an automated service task in two seconds, Branch B simply returns its state and goes idle. The parent coroutine stays suspended at <code>all()</code> until the final branch resolves, merges each branch's output into <code>$userData</code>, and calls <code>findPostJoinNode()</code> to locate the node immediately following the matching join gateway and resume sequential execution. Along the way, <code>ParallelGatewayHandler</code> records both the split and the join through <code>logTelemetry()</code> (backed by <code>sideEffect()</code>), so replaying the parent workflow as branches complete never floods the console with duplicate split messages.</p>
+
+<h3>2. Why a JSONB Token Array Couldn't Survive Concurrent Workers</h3>
+
+<p>In the earliest prototypes of the engine, <code>workflow_instances</code> (later renamed <code>process_instances</code>) tracked execution state with a single <code>current_node_id</code> column. That worked fine for linear paths and exclusive gateways, where only one node is active at a time. The moment a parallel gateway spawns concurrent child workflows on background workers, a single column falls apart because whichever branch finishes a step last blindly overwrites <code>current_node_id</code> for the entire process.</p>
+
+<p>My first instinct was to replace <code>current_node_id</code> with a JSON/JSONB array column (something like <code>active_nodes</code>) on the instance table. From an Eloquent perspective, an array feels like a natural representation of multiple active tokens. In a concurrent queue environment, however, it introduces a classic lost-update race condition.</p>
+
+<p>Suppose Branch A (<code>Task_A</code>) and Branch B (<code>Task_B</code>) finish at the exact same millisecond on separate queue workers:</p>
+
+<ol>
+<li>Worker A reads <code>active_nodes: ["Task_A", "Task_B"]</code>.</li>
+<li>Worker B reads <code>active_nodes: ["Task_A", "Task_B"]</code>.</li>
+<li>Worker A removes its own node and writes <code>["Task_B"]</code>.</li>
+<li>Worker B removes its own node and writes <code>["Task_A"]</code>.</li>
+</ol>
+
+<p>Worker B just wiped out Worker A's update, leaving <code>Task_B</code> permanently stuck on the Live Cockpit even though the task already completed. Rather than fighting row locks or database-specific <code>JSON_REMOVE</code> queries, I moved active pointers into a dedicated <code>process_tokens</code> table (originally <code>workflow_tokens</code>).</p>
+
+<table>
+<thead>
+<tr>
+  <th>Approach</th>
+  <th>Concurrency Safety</th>
+  <th>Global Querying</th>
+  <th>Laravel Integration</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Single <code>current_node_id</code> column</td>
+  <td>Unsafe; last writer overwrites all other branches</td>
+  <td>"Fast, but inaccurate during parallel runs"</td>
+  <td>Simple column update</td>
+</tr>
+<tr>
+  <td>JSON/JSONB <code>active_nodes</code> array</td>
+  <td>Prone to lost updates unless using raw JSON SQL functions</td>
+  <td>Slower to aggregate across all instances</td>
+  <td>Requires array casting and manual diffing</td>
+</tr>
+<tr>
+  <td>Separate <code>process_tokens</code> table</td>
+  <td>Safe; workers execute atomic inserts and deletes per row</td>
+  <td>Fast indexed queries by <code>bpmn_element_id</code></td>
+  <td>Clean <code>hasMany</code> relationship on <code>ProcessInstance</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>Each row in <code>process_tokens</code> is keyed by both <code>process_instance_id</code> and <code>durable_workflow_id</code> (the unique ID of the specific parent or child coroutine) alongside <code>bpmn_element_id</code>. Because Worker A and Worker B each own a distinct <code>durable_workflow_id</code>, their <code>ProcessToken::updateOrCreate(...)</code> calls (wrapped in <code>sideEffect()</code> so replays do not re-execute them) never collide. When a child branch hits the converging <code>parallelGateway</code> join or an <code>endEvent</code>, <code>cleanupToken()</code> deletes only the row matching that branch's <code>durable_workflow_id</code>, leaving sibling tokens untouched until they finish.</p>
+
+<h3>3. The v2 Fiber Trap: Deferred Closures at <code>all()</code></h3>
+
+<p>Even after <code>process_tokens</code> solved concurrent state tracking, migrating from <code>durable-workflow</code> v1 (PHP Generators) to v2 (native PHP Fibers) exposed a subtle execution bug in <code>ParallelGatewayHandler</code>. After updating most of the codebase and tests to <code>Workflow\V2</code>, <code>ParallelGatewayTest</code> was the main holdout: both child branches and their service tasks started, never reached the join, and ended with a failed workflow status.</p>
+
+<p>In v1, <code>ParallelGatewayHandler</code> built an array of <code>ChildWorkflowStub::make(...)</code> objects and <code>yield</code>ed them into <code>all($parallelStubs)</code>. In v2, <code>ChildWorkflowStub</code> is gone, replaced by the functional <code>Workflow\V2\child()</code> helper, and calling <code>child()</code> directly inside a foreach loop suspends the parent Fiber immediately on the first branch before the second branch is even scheduled.</p>
+
+<p>Querying <code>workflow_failures</code> and <code>workflow_history_events</code> directly from the failing Pest test pointed straight to the fix. Instead of invoking <code>makeChildWorkflow()</code> eagerly inside the loop, <code>ParallelGatewayHandler</code> builds an array of deferred closures:</p>
+
+<pre><code class="language-php">$parallelTasks = [];
+foreach ($outgoingEdges as $edge) {
+    $targetId = $edge-&gt;target_node_id;
+    $parallelTasks[] = fn () =&gt; $workflow-&gt;makeChildWorkflow(
+        $version-&gt;id,
+        $userData,
+        $targetId,
+        $instanceId
+    );
+}
+
+$branchResults = all($parallelTasks);
+</code></pre>
+
+<p>Under the hood, <code>all()</code> handles <code>\Closure</code> entries through <code>WorkflowFiberContext::whileInactive()</code>, resolving each branch concurrently before suspending the parent Fiber on <code>AllCall</code>. With that change, both child branches scheduled together, hit the join barrier, and merged their payloads cleanly.</p>
+
+<h3>4. Proving It Outside In-Memory Tests</h3>
+
+<p>Automated tests on SQLite are great for catching logic errors, but parallel gateways are one of those features you want to watch run across real queue jobs. After getting the v2 refactor and workbench changes in place, I modified a "hello, world" process to swap an exclusive gateway for a parallel split/join with <code>SendNotificationActivity</code> configured on each branch (each carrying its own <code>camunda:inputParameter</code> log message) and watched both branches execute and converge in the queue logs.</p>
+
+<p>That same multi-hop behavior is also what later exposed the <code>queue:work --stop-when-empty</code> timing issue in GitHub Actions: because a single parallel split dynamically dispatches multiple child runs and follow-up tasks across sub-second boundaries, <code>ParallelGatewayTest</code> was one of the tests that needed <code>drainWorkflowQueue()</code> to keep draining until every cascading job finished.</p>
+
+<p>Between atomic <code>process_tokens</code> rows and deferred closures in <code>all()</code>, parallel gateways ended up being one of the cleaner parts of the engine once those two traps were out of the way. The same child-workflow machinery also turned out to be the foundation for Call Activities and inline Sub-Processes, which are probably worth their own write-up soon.</p>
+]]></content>
+                            <category term="bpmn" />
+                            <category term="engineering" />
+                    </entry>
             <entry>
             <title>Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)</title>
             <link href="https://saccharine.app/blog/2026-12/fixing-flaky-github-actions-queue-tests-and-making-them-faster" rel="alternate" type="text/html" />
