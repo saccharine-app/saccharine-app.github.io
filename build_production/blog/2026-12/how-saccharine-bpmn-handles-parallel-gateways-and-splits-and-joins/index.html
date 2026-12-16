@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth h-full">
+<head>
+    <!-- Google Tag Manager -->
+    <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+    new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+    })(window,document,'script','dataLayer','GTM-WN6PPNHB');</script>
+    <!-- End Google Tag Manager -->
+
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    
+    <title>How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins) | Saccharine</title>
+    <meta name="description" content="How Saccharine BPMN runs AND splits and joins across Laravel queue workers using per-coroutine process_tokens rows and deferred Fiber closures.">
+    <link rel="canonical" href="https://saccharine.app/blog/2026-12/how-saccharine-bpmn-handles-parallel-gateways-and-splits-and-joins">
+    <meta name="theme-color" content="#4f46e5" />
+
+    <!-- Open Graph -->
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:site_name" content="Saccharine">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)">
+    <meta property="og:description" content="How Saccharine BPMN runs AND splits and joins across Laravel queue workers using per-coroutine process_tokens rows and deferred Fiber closures.">
+    <meta property="og:url" content="https://saccharine.app/blog/2026-12/how-saccharine-bpmn-handles-parallel-gateways-and-splits-and-joins">
+    <meta property="og:image" content="https://saccharine.app/assets/images/posts/how-saccharine-bpmn-handles-parallel-gateways.jpg">
+    <!-- <meta property="og:image:type" content="image/png" /> -->
+            <meta property="og:image:alt" content="How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)">
+    
+    
+            <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+    
+            <meta property="article:published_time" content="2026-12-16T13:13:00-05:00">
+                    <meta property="article:author" content="Saccharine Team">
+            
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins) | Saccharine">
+    <meta name="twitter:description" content="How Saccharine BPMN runs AND splits and joins across Laravel queue workers using per-coroutine process_tokens rows and deferred Fiber closures.">
+    <meta name="twitter:image" content="https://saccharine.app/assets/images/posts/how-saccharine-bpmn-handles-parallel-gateways.jpg">
+
+    <link rel="icon" type="image/png" href="/favicon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+    
+    <!-- <meta property="og:image:alt" content="A process orchestrator for Laravel that turns flowcharts into durable background queue jobs." />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" /> -->
+    
+    
+    
+    
+    
+    <link rel="stylesheet" href="/assets/build/assets/main-CEWNCbMv.css">
+    <!--<script defer src="/assets/build/assets/main-l0sNRNKZ.js"></script>-->
+    <style>
+        .bg-animated-gradient {
+            background: linear-gradient(-45deg, #eff6ff, #e0e7ff, #f3e8ff, #f8fafc);
+            background-size: 400% 400%;
+            animation: gradient 15s ease infinite;
+        }
+        @keyframes gradient {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+    </style>
+</head>
+<body class="font-sans text-slate-800 antialiased bg-white flex flex-col min-h-full">
+    <!-- Google Tag Manager (noscript) -->
+    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-WN6PPNHB"
+    height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+    <!-- End Google Tag Manager (noscript) -->
+    
+    <!-- Top Global Navigation Bar -->
+    <header class="border-b border-slate-200/80 bg-white/90 backdrop-blur sticky top-0 z-40">
+        <nav class="container mx-auto px-6 py-3.5 flex justify-between items-center">
+            <div class="flex items-center space-x-6">
+                <a href="/" class="flex items-center space-x-2.5 group">
+                    <div class="h-8 w-8 rounded-lg bg-indigo-600 group-hover:bg-indigo-500 transition flex items-center justify-center font-bold text-white shadow-sm">
+                        S
+                    </div>
+                    <span class="text-lg font-extrabold text-slate-900 tracking-tight">Saccharine</span>
+                </a>
+
+                <div class="hidden md:flex items-center space-x-1 pl-4 border-l border-slate-200 text-sm font-medium">
+                    <a href="/bpmn" class="px-3 py-1.5 rounded-md transition text-slate-600 hover:text-slate-900">
+                        BPMN Workflow
+                    </a>
+                    <a href="/bpmn/docs/introduction" class="px-3 py-1.5 rounded-md transition text-slate-600 hover:text-slate-900">
+                        Documentation
+                    </a>
+                    <a href="/blog" class="px-3 py-1.5 rounded-md transition bg-indigo-50 text-indigo-700 font-semibold">
+                        Blog
+                    </a>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-4 text-sm font-medium">
+                <a href="https://demo.saccharine.app" target="_blank" rel="noopener" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition text-xs font-semibold">
+                    <span>Live Sandbox</span>
+                    <span class="text-slate-400">&nearr;</span>
+                </a>
+                <a href="https://github.com/saccharine-app/bpmn" target="_blank" rel="noopener" class="text-slate-500 hover:text-slate-900 transition flex items-center gap-1 text-xs">
+                    <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
+                    <span>GitHub</span>
+                </a>
+            </div>
+        </nav>
+    </header>
+
+    <!-- Main Content Injection -->
+    <main class="flex-grow">
+        <div class="container mx-auto px-6 py-16 max-w-4xl">
+    <!-- Top Back Link / Breadcrumb -->
+    <nav class="flex items-center space-x-2 text-xs font-mono text-slate-400 mb-8">
+        <a href="/blog" class="hover:text-indigo-600 transition flex items-center gap-1.5">
+            <span>&larr;</span>
+            <span>Back to Blog</span>
+        </a>
+    </nav>
+
+    <article>
+        <!-- Post Header -->
+        <header class="mb-10 pb-8 border-b border-slate-200">
+            <!-- Date, Author & Categories -->
+            <div class="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-500 mb-4">
+                                    <time datetime="2026-12-16T13:13:00-05:00">
+                        December 16, 2026 · 1:13 PM EST
+                    </time>
+                
+                                    <span class="text-slate-300">&bull;</span>
+                    <span class="text-slate-600">Saccharine Team</span>
+                
+                                    <span class="text-slate-300">&bull;</span>
+                    <div class="flex flex-wrap gap-1.5">
+                                                    <a href="/blog/categories/bpmn"
+                               class="text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-full font-semibold hover:bg-indigo-100 transition">
+                                bpmn
+                            </a>
+                                                    <a href="/blog/categories/engineering"
+                               class="text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-2.5 py-0.5 rounded-full font-semibold hover:bg-indigo-100 transition">
+                                engineering
+                            </a>
+                                            </div>
+                            </div>
+
+            <!-- Title & Description -->
+            <h1 class="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight">
+                How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)
+            </h1>
+
+                            <p class="text-slate-600 text-base md:text-lg mt-3 leading-relaxed">
+                    How Saccharine BPMN runs AND splits and joins across Laravel queue workers using per-coroutine process_tokens rows and deferred Fiber closures.
+                </p>
+            
+            <!-- Optional Cover Image -->
+                            <div class="mt-8 rounded-xl overflow-hidden border border-slate-200 bg-slate-50 shadow-sm">
+                    <img src="/assets/images/posts/how-saccharine-bpmn-handles-parallel-gateways.jpg"
+                         alt="How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)"
+                         class="w-full h-auto block">
+                </div>
+                    </header>
+
+        <!-- Post Body (Full-width prose matching docs.blade.php) -->
+                    <div class="prose prose-slate max-w-none
+                        prose-headings:font-bold prose-headings:tracking-tight
+                        prose-a:text-indigo-600 hover:prose-a:text-indigo-500
+                        prose-pre:bg-slate-900 prose-pre:border prose-pre:border-slate-800
+                        prose-code:font-mono prose-code:text-indigo-600 prose-code:before:content-none prose-code:after:content-none">
+                <h2>How Saccharine BPMN Handles Parallel Gateways (AND Splits and Joins)</h2>
+
+<p>On a BPMN diagram, a parallel gateway looks deceptively simple. A single sequence flow enters a diamond marked with a plus sign, two or three arrows leave it, those branches eventually converge on a second plus-sign diamond, and the process continues as a single line. In the <code>Demo: Parallel Fulfillment</code> workflow seeded by <code>bpmn:demo</code>, for instance, an approved order splits at <code>Gateway_Split</code> to run <code>Capture Payment (Task_Payment)</code> and <code>Reserve Stock (Task_Warehouse)</code> at the same time before meeting at <code>Gateway_Join</code> to send the confirmation.</p>
+
+<p>Underneath that diagram, though, parallel gateways force an execution engine to give up its simplest assumption: that a running process only ever has one active position. Once a token splits across concurrent Laravel queue workers, you have to solve two distinct problems: how to synchronize the branches without hand-rolling brittle join counters, and how to track multiple simultaneous positions without concurrent workers overwriting each other's database state.</p>
+
+<h3>1. Splits, Joins, and Offloading the Sync Barrier</h3>
+
+<p>In BPMN 2.0, the same <code>parallelGateway</code> element plays two opposite roles depending on its position in the graph. <code>ParallelGatewayHandler</code> distinguishes them by counting outgoing edges in process_edges:</p>
+
+<ul>
+<li><strong>AND Split (</strong>  <strong><code>outgoingEdges-&gt;count() &gt; 1</code></strong>  <strong>):</strong>  One flow enters, multiple flows leave. The parent coroutine spawns an isolated child workflow for each outgoing target node, waits for every branch to finish, merges their returned <code>$userData</code> arrays back into the parent state, and advances past the converging join gateway.</li>
+<li><strong>AND Join (converging</strong>  <strong><code>parallelGateway</code></strong>  <strong>):</strong>  Multiple flows enter, one flow leaves. When a child branch reaches this node, it does not try to advance past the join on its own; it cleans up its token and returns <code>[null, $userData]</code> so the parent's synchronization barrier receives that branch's payload.</li>
+</ul>
+
+<p>Building a manual join barrier in a relational database is notoriously fiddly because you have to track expected branch counts, handle out-of-order arrivals, and guard against partial failures. Offloading that barrier to <code>durable-workflow</code>'s <code>all()</code> primitive sidesteps all of it. If Branch A hits a human approval step that takes five minutes while Branch B finishes an automated service task in two seconds, Branch B simply returns its state and goes idle. The parent coroutine stays suspended at <code>all()</code> until the final branch resolves, merges each branch's output into <code>$userData</code>, and calls <code>findPostJoinNode()</code> to locate the node immediately following the matching join gateway and resume sequential execution. Along the way, <code>ParallelGatewayHandler</code> records both the split and the join through <code>logTelemetry()</code> (backed by <code>sideEffect()</code>), so replaying the parent workflow as branches complete never floods the console with duplicate split messages.</p>
+
+<h3>2. Why a JSONB Token Array Couldn't Survive Concurrent Workers</h3>
+
+<p>In the earliest prototypes of the engine, <code>workflow_instances</code> (later renamed <code>process_instances</code>) tracked execution state with a single <code>current_node_id</code> column. That worked fine for linear paths and exclusive gateways, where only one node is active at a time. The moment a parallel gateway spawns concurrent child workflows on background workers, a single column falls apart because whichever branch finishes a step last blindly overwrites <code>current_node_id</code> for the entire process.</p>
+
+<p>My first instinct was to replace <code>current_node_id</code> with a JSON/JSONB array column (something like <code>active_nodes</code>) on the instance table. From an Eloquent perspective, an array feels like a natural representation of multiple active tokens. In a concurrent queue environment, however, it introduces a classic lost-update race condition.</p>
+
+<p>Suppose Branch A (<code>Task_A</code>) and Branch B (<code>Task_B</code>) finish at the exact same millisecond on separate queue workers:</p>
+
+<ol>
+<li>Worker A reads <code>active_nodes: ["Task_A", "Task_B"]</code>.</li>
+<li>Worker B reads <code>active_nodes: ["Task_A", "Task_B"]</code>.</li>
+<li>Worker A removes its own node and writes <code>["Task_B"]</code>.</li>
+<li>Worker B removes its own node and writes <code>["Task_A"]</code>.</li>
+</ol>
+
+<p>Worker B just wiped out Worker A's update, leaving <code>Task_B</code> permanently stuck on the Live Cockpit even though the task already completed. Rather than fighting row locks or database-specific <code>JSON_REMOVE</code> queries, I moved active pointers into a dedicated <code>process_tokens</code> table (originally <code>workflow_tokens</code>).</p>
+
+<table>
+<thead>
+<tr>
+  <th>Approach</th>
+  <th>Concurrency Safety</th>
+  <th>Global Querying</th>
+  <th>Laravel Integration</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Single <code>current_node_id</code> column</td>
+  <td>Unsafe; last writer overwrites all other branches</td>
+  <td>"Fast, but inaccurate during parallel runs"</td>
+  <td>Simple column update</td>
+</tr>
+<tr>
+  <td>JSON/JSONB <code>active_nodes</code> array</td>
+  <td>Prone to lost updates unless using raw JSON SQL functions</td>
+  <td>Slower to aggregate across all instances</td>
+  <td>Requires array casting and manual diffing</td>
+</tr>
+<tr>
+  <td>Separate <code>process_tokens</code> table</td>
+  <td>Safe; workers execute atomic inserts and deletes per row</td>
+  <td>Fast indexed queries by <code>bpmn_element_id</code></td>
+  <td>Clean <code>hasMany</code> relationship on <code>ProcessInstance</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>Each row in <code>process_tokens</code> is keyed by both <code>process_instance_id</code> and <code>durable_workflow_id</code> (the unique ID of the specific parent or child coroutine) alongside <code>bpmn_element_id</code>. Because Worker A and Worker B each own a distinct <code>durable_workflow_id</code>, their <code>ProcessToken::updateOrCreate(...)</code> calls (wrapped in <code>sideEffect()</code> so replays do not re-execute them) never collide. When a child branch hits the converging <code>parallelGateway</code> join or an <code>endEvent</code>, <code>cleanupToken()</code> deletes only the row matching that branch's <code>durable_workflow_id</code>, leaving sibling tokens untouched until they finish.</p>
+
+<h3>3. The v2 Fiber Trap: Deferred Closures at <code>all()</code></h3>
+
+<p>Even after <code>process_tokens</code> solved concurrent state tracking, migrating from <code>durable-workflow</code> v1 (PHP Generators) to v2 (native PHP Fibers) exposed a subtle execution bug in <code>ParallelGatewayHandler</code>. After updating most of the codebase and tests to <code>Workflow\V2</code>, <code>ParallelGatewayTest</code> was the main holdout: both child branches and their service tasks started, never reached the join, and ended with a failed workflow status.</p>
+
+<p>In v1, <code>ParallelGatewayHandler</code> built an array of <code>ChildWorkflowStub::make(...)</code> objects and <code>yield</code>ed them into <code>all($parallelStubs)</code>. In v2, <code>ChildWorkflowStub</code> is gone, replaced by the functional <code>Workflow\V2\child()</code> helper, and calling <code>child()</code> directly inside a foreach loop suspends the parent Fiber immediately on the first branch before the second branch is even scheduled.</p>
+
+<p>Querying <code>workflow_failures</code> and <code>workflow_history_events</code> directly from the failing Pest test pointed straight to the fix. Instead of invoking <code>makeChildWorkflow()</code> eagerly inside the loop, <code>ParallelGatewayHandler</code> builds an array of deferred closures:</p>
+
+<pre class="shiki" style="background-color: #24292e"><code><span class="line"><span style="color:#E1E4E8">$parallelTasks </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> [];</span></span>
+<span class="line"><span style="color:#F97583">foreach</span><span style="color:#E1E4E8"> ($outgoingEdges </span><span style="color:#F97583">as</span><span style="color:#E1E4E8"> $edge) {</span></span>
+<span class="line"><span style="color:#E1E4E8">    $targetId </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> $edge</span><span style="color:#F97583">-&gt;</span><span style="color:#E1E4E8">target_node_id;</span></span>
+<span class="line"><span style="color:#E1E4E8">    $parallelTasks[] </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> </span><span style="color:#F97583">fn</span><span style="color:#E1E4E8"> () =&gt; $workflow</span><span style="color:#F97583">-&gt;</span><span style="color:#B392F0">makeChildWorkflow</span><span style="color:#E1E4E8">(</span></span>
+<span class="line"><span style="color:#E1E4E8">        $version</span><span style="color:#F97583">-&gt;</span><span style="color:#E1E4E8">id,</span></span>
+<span class="line"><span style="color:#E1E4E8">        $userData,</span></span>
+<span class="line"><span style="color:#E1E4E8">        $targetId,</span></span>
+<span class="line"><span style="color:#E1E4E8">        $instanceId</span></span>
+<span class="line"><span style="color:#E1E4E8">    );</span></span>
+<span class="line"><span style="color:#E1E4E8">}</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#E1E4E8">$branchResults </span><span style="color:#F97583">=</span><span style="color:#E1E4E8"> </span><span style="color:#B392F0">all</span><span style="color:#E1E4E8">($parallelTasks);</span></span>
+<span class="line"></span></code></pre>
+
+<p>Under the hood, <code>all()</code> handles <code>\Closure</code> entries through <code>WorkflowFiberContext::whileInactive()</code>, resolving each branch concurrently before suspending the parent Fiber on <code>AllCall</code>. With that change, both child branches scheduled together, hit the join barrier, and merged their payloads cleanly.</p>
+
+<h3>4. Proving It Outside In-Memory Tests</h3>
+
+<p>Automated tests on SQLite are great for catching logic errors, but parallel gateways are one of those features you want to watch run across real queue jobs. After getting the v2 refactor and workbench changes in place, I modified a "hello, world" process to swap an exclusive gateway for a parallel split/join with <code>SendNotificationActivity</code> configured on each branch (each carrying its own <code>camunda:inputParameter</code> log message) and watched both branches execute and converge in the queue logs.</p>
+
+<p>That same multi-hop behavior is also what later exposed the <code>queue:work --stop-when-empty</code> timing issue in GitHub Actions: because a single parallel split dynamically dispatches multiple child runs and follow-up tasks across sub-second boundaries, <code>ParallelGatewayTest</code> was one of the tests that needed <code>drainWorkflowQueue()</code> to keep draining until every cascading job finished.</p>
+
+<p>Between atomic <code>process_tokens</code> rows and deferred closures in <code>all()</code>, parallel gateways ended up being one of the cleaner parts of the engine once those two traps were out of the way. The same child-workflow machinery also turned out to be the foundation for Call Activities and inline Sub-Processes, which are probably worth their own write-up soon.</p>
+            </div>
+        
+        <!-- Tags Footer -->
+                    <div class="mt-12 pt-6 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                <span class="text-xs font-mono font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                    Tags:
+                </span>
+                                    <a href="/blog/tags/bpmn"
+                       class="text-xs font-mono text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/80 hover:border-indigo-200 px-2.5 py-1 rounded-md transition">
+                        #bpmn
+                    </a>
+                                    <a href="/blog/tags/durable-workflow"
+                       class="text-xs font-mono text-slate-600 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 border border-slate-200/80 hover:border-indigo-200 px-2.5 py-1 rounded-md transition">
+                        #durable-workflow
+                    </a>
+                            </div>
+            </article>
+
+    <!-- Sequential Next / Previous Post Navigation -->
+                <nav class="mt-12 pt-6 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-center gap-4 text-xs font-mono">
+                            <div></div>
+            
+                            <a href="/blog/2026-12/fixing-flaky-github-actions-queue-tests-and-making-them-faster"
+                   class="flex items-center justify-end gap-2.5 text-slate-600 hover:text-indigo-600 p-3 rounded-lg border border-transparent hover:border-slate-200 hover:bg-slate-50 transition w-full sm:w-auto text-right">
+                    <div>
+                        <span class="text-[10px] text-slate-400 block uppercase">Older Post</span>
+                        <span class="font-bold font-sans text-sm text-slate-800">Fixing Flaky GitHub Actions Queue Tests (and Making Them Faster)</span>
+                    </div>
+                    <span>&rarr;</span>
+                </a>
+                    </nav>
+    </div>
+    </main>
+
+    <!-- Universal Footer -->
+    <footer class="bg-slate-900 text-white py-12 border-t border-slate-800 text-sm">
+        <div class="container mx-auto px-6 max-w-6xl">
+            <div class="flex flex-col md:flex-row justify-between items-center gap-6">
+                <div>
+                    <div class="flex items-center space-x-2">
+                        <div class="h-6 w-6 rounded bg-indigo-600 flex items-center justify-center font-bold text-white text-xs">S</div>
+                        <span class="font-bold text-slate-200">Saccharine Open Source</span>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-1">
+                        Domain-agnostic operational primitives and workflow orchestration for Laravel.
+                    </p>
+                </div>
+                <div class="flex items-center space-x-6 text-xs text-slate-400">
+                    <a href="/bpmn" class="hover:text-white transition">BPMN Workflow</a>
+                    <a href="/bpmn/docs/introduction" class="hover:text-white transition">Docs</a>
+                    <a href="https://github.com/saccharine-app/bpmn" class="hover:text-white transition" target="_blank" rel="noopener">GitHub</a>
+                    <a href="https://opensource.org/licenses/MIT" class="hover:text-white transition" target="_blank" rel="noopener">MIT License</a>
+                </div>
+            </div>
+            <div class="mt-8 pt-6 border-t border-slate-800/80 text-center md:text-left text-xs text-slate-500">
+                &copy; 2026 Saccharine. BPMN 2.0 is an OMG standard. Web canvas powered by bpmn-js (Camunda). Durable execution powered by durable-workflow.
+            </div>
+        </div>
+    </footer>
+</body>
+</html>
